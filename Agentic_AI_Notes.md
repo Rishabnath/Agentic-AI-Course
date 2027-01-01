@@ -8,7 +8,7 @@
 ## Course Progress Roadmap
 
 - [x] Basics: LLM vs. AI Agent, Gen AI vs. Agentic AI, ReAct Architecture
-- [ ] `00:02:31` LangChain Course (v1 `create_agent`, tools, middleware, structured output)
+- [x] `00:02:31` LangChain Course (v1 `create_agent`, tools, middleware, structured output)
 - [ ] `02:35:12` LangGraph Course (state, nodes, edges, loops, memory)
 - [ ] `05:02:29` RAG Course (vector DB retrieval)
 - [ ] `07:10:43` Vectorless RAG
@@ -364,7 +364,7 @@ print(response.year)      # 2012
 
 ---
 
-## 10. LangChain Middleware — Video `01:52:20 – 02:01:20`
+## 10. LangChain Middleware — Video `01:52:20 – 02:35:00`
 
 **What is Middleware?** Reusable hooks/checkpoints that run **before or after** your agent, LLM call, or tool call—just like **ASP.NET Core middleware** (Auth, Logging, Exception Handling, Rate Limiting) runs before/after your Controller.
 
@@ -375,6 +375,68 @@ print(response.year)      # 2012
   - **`HumanInTheLoopMiddleware`:** Pauses execution before critical tool calls (e.g., sending an email or payment) for human `approve`, `edit`, or `reject`.
   - **`ModelCallLimit` / `ToolCallLimit`:** Caps LLM/tool calls to prevent infinite loops and runaway API costs.
   - **`ModelFallback` / `ToolRetry`:** Falls back to a backup model on error or retries failed tool calls.
+
+### A. `SummarizationMiddleware` (Message Count, Token Size, or Fraction)
+
+Requires a checkpointer (`from langgraph.checkpoint.memory import InMemorySaver`) and a `thread_id` in `config` so the agent remembers chat history across turns.
+
+- **By message count:** `trigger=("messages", 10)`, `keep=("messages", 4)` -> once history reaches 10+ messages before an LLM call, older messages collapse into 1 summary message + the 4 most recent messages.
+- **By token size:** `trigger=("tokens", 550)`, `keep=("tokens", 200)` -> summarizes once total text size crosses ~550 tokens (rough rule: `1 token ≈ 4 chars`).
+- **By context fraction:** `trigger=("fraction", 0.005)` -> triggers at a percentage of the model's context window.
+
+```python
+from langchain.agents import create_agent
+from langchain.agents.middleware import SummarizationMiddleware
+from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import HumanMessage
+
+agent = create_agent(
+    model="google_genai:gemini-3.5-flash-lite",
+    checkpointer=InMemorySaver(),
+    middleware=[
+        SummarizationMiddleware(
+            model="google_genai:gemini-3.5-flash-lite",
+            trigger=("messages", 10),  # or ("tokens", 550)
+            keep=("messages", 4),      # or ("tokens", 200)
+        )
+    ],
+)
+config = {"configurable": {"thread_id": "test-1"}}
+response = agent.invoke({"messages": [HumanMessage(content="What is 2 + 2?")]}, config)
+```
+
+### B. `HumanInTheLoopMiddleware` (Pause for Approve / Edit / Reject)
+
+Pauses execution (`"__interrupt__" in result`) before sensitive tool calls so a human can inspect and decide before the tool runs. Resume the exact paused thread with `Command(resume=...)` from `langgraph.types`.
+
+```python
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from langchain_core.messages import HumanMessage
+
+agent = create_agent(
+    model="google_genai:gemini-3.5-flash-lite",
+    tools=[read_email_tool, send_email_tool],
+    checkpointer=InMemorySaver(),
+    middleware=[
+        HumanInTheLoopMiddleware(
+            interrupt_on={
+                "send_email_tool": {"allowed_decisions": ["approve", "edit", "reject"]},
+                "read_email_tool": False,  # safe tool -> no pause
+            }
+        )
+    ],
+)
+
+config = {"configurable": {"thread_id": "test-approve"}}
+result = agent.invoke({"messages": [HumanMessage(content="Send email to john@test.com...")]}, config)
+
+if "__interrupt__" in result:
+    # Approve (or use "reject", or "edit" with "edited_action")
+    result = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+```
 
 
 
